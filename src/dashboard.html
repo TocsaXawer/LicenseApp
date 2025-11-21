@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="hu" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard - LicenseManager</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+    <style>
+        [x-cloak] { display: none !important; }
+        body { background-color: #111827; color: #e5e7eb; font-family: sans-serif; }
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #1f2937; }
+        ::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #6b7280; }
+    </style>
+    <script>
+        const API_URL = 'http://10.0.0.1:8000/api';
+
+        // Auth ellenőrzés indításkor
+        if(!localStorage.getItem('token')) {
+            window.location.href = 'login.html';
+        }
+
+        function dashboardApp() {
+            return {
+                token: localStorage.getItem('token'),
+                user: JSON.parse(localStorage.getItem('user')),
+                
+                activeTab: 'programs', // programs, users, licenses, profile
+                programs: [], users: [], licenses: [],
+                
+                // Modals
+                modals: { program: false, user: false, license: false },
+                
+                // Forms
+                forms: {
+                    program: { id: null, name: '', version: '', files: [] },
+                    user: { id: null, username: '', email: '', password: '', role: 'User' },
+                    license: { id: null, key: '', program_id: '', valid_until: '' }
+                },
+                uploadFiles: [], // Fájlok átmeneti tárolója
+
+                async init() {
+                    await this.checkAuth();
+                    this.loadData();
+                },
+
+                logout() {
+                    localStorage.removeItem('token');
+                    localStorage.removeItem('user');
+                    window.location.href = 'login.html';
+                },
+
+                async checkAuth() {
+                    try {
+                        const res = await fetch(`${API_URL}/check_auth`, {
+                            headers: { 'Authorization': `Bearer ${this.token}` }
+                        });
+                        if (!res.ok) this.logout();
+                    } catch (e) { this.logout(); }
+                },
+
+                async loadData() {
+                    if(this.activeTab === 'profile') return;
+                    const res = await fetch(`${API_URL}/${this.activeTab}`, { 
+                        headers: { 'Authorization': `Bearer ${this.token}` } 
+                    });
+                    if (res.ok) this[this.activeTab] = await res.json();
+                    else if (res.status === 401) this.logout();
+                },
+
+                async deleteItem(id) {
+                    if (!confirm('Biztosan törölni szeretnéd?')) return;
+                    await fetch(`${API_URL}/${this.activeTab}/${id}`, { 
+                        method: 'DELETE', headers: { 'Authorization': `Bearer ${this.token}` } 
+                    });
+                    this.loadData();
+                },
+
+                // --- Program Funkciók ---
+                openProgramModal(p = null) {
+                    this.forms.program = p ? { ...p, files: [] } : { id: null, name: '', version: '', files: [] };
+                    this.uploadFiles = [];
+                    this.modals.program = true;
+                },
+                addFileSlot() { this.uploadFiles.push({ os: 'Windows', file: null }); },
+                handleFileSelect(e, index) { if(e.target.files[0]) this.uploadFiles[index].file = e.target.files[0]; },
+                removeFileSlot(index) { this.uploadFiles.splice(index, 1); },
+                
+                async saveProgram() {
+                    const isEdit = !!this.forms.program.id;
+                    const url = isEdit ? `${API_URL}/programs/${this.forms.program.id}` : `${API_URL}/programs`;
+                    const method = isEdit ? 'PUT' : 'POST';
+                    
+                    const res = await fetch(url, {
+                        method: method,
+                        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${this.token}` },
+                        body: JSON.stringify({ name: this.forms.program.name, version: this.forms.program.version })
+                    });
+
+                    if (res.ok) {
+                        const saved = await res.json();
+                        for (const item of this.uploadFiles) {
+                            if (item.file) {
+                                const fd = new FormData();
+                                fd.append('file', item.file);
+                                fd.append('os', item.os);
+                                await fetch(`${API_URL}/programs/${saved.id}/upload`, {
+                                    method: 'POST', headers: { 'Authorization': `Bearer ${this.token}` }, body: fd
+                                });
+                            }
+                        }
+                        this.modals.program = false; this.loadData();
+                    } else alert('Hiba a mentés során');
+                },
+                async deleteFile(fileId) {
+                    if(!confirm('Törlöd a fájlt?')) return;
+                    await fetch(`${API_URL}/files/${fileId}`, { method: 'DELETE', headers: { 'Authorization': `Bearer ${this.token}` } });
+                    this.loadData(); this.modals.program = false; 
+                },
+
+                // --- User Funkciók ---
+                openUserModal(u = null) {
+                    this.forms.user = u ? { ...u, password: '' } : { id: null, username: '', email: '', password: '', role: 'User' };
+                    this.modals.user = true;
+                },
+                async saveUser() {
+                    const isEdit = !!this.forms.user.id;
+                    const url = isEdit ? `${API_URL}/users/${this.forms.user.id}` : `${API_URL}/users`;
+                    const method = isEdit ? 'PUT' : 'POST';
+                    
+                    const res = await fetch(url, {
+                        method: method,
+                        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${this.token}` },
+                        body: JSON.stringify(this.forms.user)
+                    });
+                    if (res.ok) { this.modals.user = false; this.loadData(); } else alert('Hiba (pl. foglalt email)');
+                },
+
+                // --- License Funkciók ---
+                openLicenseModal() {
+                    this.forms.license = { key: '', program_id: this.programs[0]?.id, valid_until: '' };
+                    this.modals.license = true;
+                },
+                async saveLicense() {
+                    const res = await fetch(`${API_URL}/licenses`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${this.token}` },
+                        body: JSON.stringify(this.forms.license)
+                    });
+                    if (res.ok) { this.modals.license = false; this.loadData(); } else alert('Hiba');
+                },
+
+                // Helpers
+                getProgramName(id) { const p = this.programs.find(x => x.id == id); return p ? p.name : 'Ismeretlen'; },
+                getOsIcon(os) { const icons = {'Windows':'fa-windows','MacOS':'fa-apple','Linux':'fa-linux','Android':'fa-android'}; return icons[os]||'fa-file'; }
+            }
+        }
+    </script>
+</head>
+<body class="h-screen flex flex-col overflow-hidden" x-data="dashboardApp()" x-init="init()" x-cloak>
+
+    <!-- Navbar -->
+    <nav class="bg-gray-800 border-b border-gray-700 px-6 py-4 flex justify-between items-center shrink-0">
+        <div class="flex items-center gap-3 text-xl font-bold text-indigo-400">
+            <i class="fa-solid fa-shield-halved"></i> LicenseManager
+        </div>
+        
+        <div class="flex bg-gray-900/50 p-1 rounded-lg">
+            <template x-for="tab in ['programs', 'users', 'licenses', 'profile']">
+                <button @click="activeTab = tab; loadData()" 
+                    :class="activeTab === tab ? 'bg-indigo-600 text-white shadow' : 'text-gray-400 hover:text-gray-200'"
+                    class="px-4 py-2 rounded-md text-sm font-medium transition capitalize"
+                    x-text="tab === 'programs' ? 'Programok' : (tab === 'users' ? 'Felhasználók' : (tab === 'licenses' ? 'Licencek' : 'Profil'))">
+                </button>
+            </template>
+        </div>
+
+        <div class="flex items-center gap-4">
+            <div class="flex items-center gap-2 cursor-pointer" @click="activeTab = 'profile'">
+                <div class="w-8 h-8 rounded-full bg-gray-700 flex items-center justify-center border border-gray-600 font-bold text-sm" x-text="user?.username.charAt(0).toUpperCase()"></div>
+                <span class="text-sm font-medium" x-text="user?.username"></span>
+            </div>
+            <button @click="logout()" class="text-gray-400 hover:text-red-400 transition" title="Kilépés"><i class="fa-solid fa-power-off text-lg"></i></button>
+        </div>
+    </nav>
+
+    <!-- Content Area -->
+    <main class="flex-1 p-8 overflow-y-auto">
+        
+        <!-- Programs Tab -->
+        <div x-show="activeTab === 'programs'">
+            <div class="flex justify-between items-center mb-6">
+                <h2 class="text-2xl font-bold">Programok</h2>
+                <button @click="openProgramModal()" class="bg-green-600 hover:bg-green-500 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2"><i class="fa-solid fa-plus"></i> Új Program</button>
+            </div>
+            <div class="grid gap-4">
+                <template x-for="p in programs" :key="p.id">
+                    <div class="bg-gray-800 border border-gray-700 rounded-xl p-5 flex justify-between items-start hover:border-gray-600 transition">
+                        <div>
+                            <div class="flex items-center gap-3 mb-2">
+                                <h3 class="text-lg font-bold text-white" x-text="p.name"></h3>
+                                <span class="bg-gray-700 text-gray-300 text-xs px-2 py-1 rounded border border-gray-600 font-mono" x-text="'v' + p.version"></span>
+                            </div>
+                            <div class="flex gap-2 flex-wrap">
+                                <template x-for="f in p.files">
+                                    <a :href="f.url" download class="flex items-center gap-2 bg-gray-900/50 border border-gray-700 px-3 py-1.5 rounded-lg text-xs text-gray-300 hover:text-white hover:bg-gray-700 transition">
+                                        <i class="fa-brands" :class="getOsIcon(f.os)"></i> <span x-text="f.os"></span> <i class="fa-solid fa-download opacity-50 ml-1"></i>
+                                    </a>
+                                </template>
+                                <span x-show="p.files.length===0" class="text-xs text-gray-500 italic py-1.5">Nincs fájl feltöltve</span>
+                            </div>
+                        </div>
+                        <div class="flex gap-2">
+                            <button @click="openProgramModal(p)" class="p-2 text-blue-400 hover:bg-blue-400/10 rounded-lg"><i class="fa-solid fa-pen"></i></button>
+                            <button @click="deleteItem(p.id)" class="p-2 text-red-400 hover:bg-red-400/10 rounded-lg"><i class="fa-solid fa-trash"></i></button>
+                        </div>
+                    </div>
+                </template>
+            </div>
+        </div>
+
+        <!-- Users Tab -->
+        <div x-show="activeTab === 'users'">
+            <div class="flex justify-between items-center mb-6">
+                <h2 class="text-2xl font-bold">Felhasználók</h2>
+                <button @click="openUserModal()" class="bg-green-600 hover:bg-green-500 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2"><i class="fa-solid fa-user-plus"></i> Új Felhasználó</button>
+            </div>
+            <div class="grid gap-3">
+                <template x-for="u in users" :key="u.id">
+                    <div class="bg-gray-800 border border-gray-700 rounded-xl p-4 flex justify-between items-center">
+                        <div class="flex items-center gap-4">
+                            <div class="w-10 h-10 rounded-full bg-gray-700 flex items-center justify-center font-bold text-lg" x-text="u.username.charAt(0).toUpperCase()"></div>
+                            <div>
+                                <div class="font-bold text-white" x-text="u.username"></div>
+                                <div class="text-sm text-gray-400" x-text="u.email"></div>
+                            </div>
+                            <span class="px-2 py-1 rounded text-xs font-bold uppercase border" 
+                                  :class="u.role === 'Admin' ? 'bg-green-900/30 text-green-400 border-green-800' : 'bg-blue-900/30 text-blue-400 border-blue-800'" 
+                                  x-text="u.role"></span>
+                        </div>
+                        <div class="flex gap-2">
+                            <template x-if="user.role === 'Admin'">
+                                <button @click="openUserModal(u)" class="p-2 text-blue-400 hover:bg-blue-400/10 rounded-lg"><i class="fa-solid fa-pen"></i></button>
+                            </template>
+                            <button @click="deleteItem(u.id)" class="p-2 text-red-400 hover:bg-red-400/10 rounded-lg"><i class="fa-solid fa-trash"></i></button>
+                        </div>
+                    </div>
+                </template>
+            </div>
+        </div>
+
+        <!-- Licenses Tab -->
+        <div x-show="activeTab === 'licenses'">
+            <div class="flex justify-between items-center mb-6">
+                <h2 class="text-2xl font-bold">Licencek</h2>
+                <button @click="openLicenseModal()" class="bg-green-600 hover:bg-green-500 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2"><i class="fa-solid fa-key"></i> Új Licenc</button>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <template x-for="l in licenses" :key="l.id">
+                    <div class="bg-gray-800 border border-gray-700 rounded-xl p-5 relative group">
+                        <div class="font-bold text-white mb-2" x-text="getProgramName(l.program_id)"></div>
+                        <div class="bg-gray-900 p-2 rounded font-mono text-sm text-yellow-400 break-all border border-gray-700 mb-2" x-text="l.key"></div>
+                        <div class="text-xs text-gray-500 flex items-center gap-1"><i class="fa-regular fa-clock"></i> Lejárat: <span x-text="l.valid_until || 'Örökös'"></span></div>
+                        <button @click="deleteItem(l.id)" class="absolute top-3 right-3 text-gray-600 hover:text-red-400 opacity-0 group-hover:opacity-100 transition"><i class="fa-solid fa-trash"></i></button>
+                    </div>
+                </template>
+            </div>
+        </div>
+
+        <!-- Profile Tab -->
+        <div x-show="activeTab === 'profile'" class="max-w-2xl mx-auto">
+            <div class="bg-gray-800 border border-gray-700 rounded-2xl p-8 text-center">
+                <div class="w-24 h-24 rounded-full bg-gray-700 flex items-center justify-center text-4xl font-bold mx-auto mb-4 border-2 border-indigo-500" x-text="user?.username.charAt(0).toUpperCase()"></div>
+                <h2 class="text-3xl font-bold text-white" x-text="user?.username"></h2>
+                <p class="text-gray-400 mb-4" x-text="user?.email"></p>
+                <span class="bg-indigo-600 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider">
+                    <span x-text="user?.role"></span>
+                </span>
+
+                <div class="mt-8 border-t border-gray-700 pt-6 text-left">
+                    <h3 class="text-lg font-bold mb-4 text-gray-300">Fiók Adatai</h3>
+                    <div class="space-y-3">
+                        <div class="flex justify-between border-b border-gray-700 pb-2">
+                            <span class="text-gray-500">Azonosító</span>
+                            <span class="font-mono text-sm text-gray-300" x-text="user?.id"></span>
+                        </div>
+                    </div>
+                </div>
+                
+                <button @click="openUserModal(user)" class="mt-6 w-full bg-blue-600 hover:bg-blue-500 text-white py-2 rounded-lg font-medium">Profil Szerkesztése</button>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- MODALOK -->
+    
+    <!-- Program Modal -->
+    <div x-show="modals.program" class="fixed inset-0 bg-black/80 flex items-center justify-center z-50" x-cloak>
+        <div class="bg-gray-800 border border-gray-600 rounded-xl w-full max-w-lg p-6 shadow-2xl">
+            <h3 class="text-xl font-bold mb-4 text-white" x-text="forms.program.id ? 'Szerkesztés' : 'Új Program'"></h3>
+            <div class="grid grid-cols-2 gap-4 mb-4">
+                <div>
+                    <label class="text-xs text-gray-400 block mb-1">Név</label>
+                    <input x-model="forms.program.name" class="w-full bg-gray-700 border border-gray-600 text-white rounded p-2">
+                </div>
+                <div>
+                    <label class="text-xs text-gray-400 block mb-1">Verzió</label>
+                    <input x-model="forms.program.version" class="w-full bg-gray-700 border border-gray-600 text-white rounded p-2">
+                </div>
+            </div>
+            
+            <!-- Fájl feltöltés -->
+            <div class="border-t border-gray-700 pt-4">
+                <div class="flex justify-between mb-2"><label class="text-sm font-bold text-gray-400">Fájlok</label> <button @click="addFileSlot()" class="text-xs bg-blue-600 px-2 py-1 rounded text-white">+ Fájl</button></div>
+                <div class="space-y-2 max-h-32 overflow-y-auto mb-2">
+                    <template x-for="(f, i) in uploadFiles">
+                        <div class="flex gap-2">
+                            <select x-model="f.os" class="bg-gray-700 text-white text-xs rounded border border-gray-600"><option>Windows</option><option>MacOS</option><option>Linux</option><option>Android</option></select>
+                            <input type="file" @change="handleFileSelect($event, i)" class="text-xs text-gray-400 w-full">
+                            <button @click="removeFileSlot(i)" class="text-red-400"><i class="fa-solid fa-times"></i></button>
+                        </div>
+                    </template>
+                </div>
+            </div>
+
+            <div class="flex justify-end gap-2 mt-6">
+                <button @click="modals.program=false" class="px-4 py-2 border border-gray-600 text-gray-300 rounded hover:bg-gray-700">Mégse</button>
+                <button @click="saveProgram()" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded">Mentés</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- User Modal -->
+    <div x-show="modals.user" class="fixed inset-0 bg-black/80 flex items-center justify-center z-50" x-cloak>
+        <div class="bg-gray-800 border border-gray-600 rounded-xl w-96 p-6 shadow-2xl">
+            <h3 class="text-xl font-bold mb-4 text-white">Felhasználó</h3>
+            <div class="space-y-3">
+                <input x-model="forms.user.username" class="w-full bg-gray-700 border-gray-600 text-white rounded p-2" placeholder="Név">
+                <input x-model="forms.user.email" class="w-full bg-gray-700 border-gray-600 text-white rounded p-2" placeholder="Email">
+                <input x-model="forms.user.password" type="password" class="w-full bg-gray-700 border-gray-600 text-white rounded p-2" placeholder="Jelszó (ha üres, nem változik)">
+                <select x-model="forms.user.role" class="w-full bg-gray-700 border-gray-600 text-white rounded p-2">
+                    <option value="User">User</option><option value="Admin">Admin</option>
+                </select>
+            </div>
+            <div class="flex justify-end gap-2 mt-6">
+                <button @click="modals.user=false" class="px-4 py-2 border border-gray-600 text-gray-300 rounded">Mégse</button>
+                <button @click="saveUser()" class="px-4 py-2 bg-indigo-600 text-white rounded">Mentés</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- License Modal -->
+    <div x-show="modals.license" class="fixed inset-0 bg-black/80 flex items-center justify-center z-50" x-cloak>
+        <div class="bg-gray-800 border border-gray-600 rounded-xl w-96 p-6 shadow-2xl">
+            <h3 class="text-xl font-bold mb-4 text-white">Új Licenc</h3>
+            <div class="space-y-3">
+                <input x-model="forms.license.key" class="w-full bg-gray-700 border-gray-600 text-white rounded p-2 font-mono" placeholder="Kulcs">
+                <select x-model="forms.license.program_id" class="w-full bg-gray-700 border-gray-600 text-white rounded p-2">
+                    <template x-for="p in programs"><option :value="p.id" x-text="p.name"></option></template>
+                </select>
+                <input x-model="forms.license.valid_until" type="date" class="w-full bg-gray-700 border-gray-600 text-white rounded p-2 [color-scheme:dark]">
+            </div>
+            <div class="flex justify-end gap-2 mt-6">
+                <button @click="modals.license=false" class="px-4 py-2 border border-gray-600 text-gray-300 rounded">Mégse</button>
+                <button @click="saveLicense()" class="px-4 py-2 bg-indigo-600 text-white rounded">Mentés</button>
+            </div>
+        </div>
+    </div>
+
+</body>
+</html>
